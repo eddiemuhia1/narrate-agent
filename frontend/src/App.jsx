@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import './App.css'
 
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
+
 export default function App() {
   const [selectedFile, setSelectedFile] = useState(null)
   const [scanning, setScanning] = useState(false)
@@ -22,7 +24,7 @@ export default function App() {
     formData.append('file', selectedFile)
 
     try {
-      const res = await fetch('/api/scan', {
+      const res = await fetch(`${API_BASE}/api/scan`, {
         method: 'POST',
         body: formData,
       })
@@ -42,7 +44,7 @@ export default function App() {
     setError('')
 
     try {
-      const res = await fetch('/api/convert', {
+      const res = await fetch(`${API_BASE}/api/convert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -56,7 +58,10 @@ export default function App() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || 'Conversion failed')
 
-      setAudioUrls((prev) => ({ ...prev, [chNum]: data.audio_url }))
+      setAudioUrls((prev) => ({
+        ...prev,
+        [chNum]: `${API_BASE}${data.audio_url}`,
+      }))
     } catch (err) {
       setError(err.message)
     } finally {
@@ -115,7 +120,13 @@ export default function App() {
                     ) : (
                       <div className="player-box">
                         <audio controls src={audioUrl} />
-                        <a href={audioUrl} download className="download-link">
+                        <a
+                          href={audioUrl}
+                          download
+                          target="_blank"
+                          rel="noreferrer"
+                          className="download-link"
+                        >
                           Download MP3
                         </a>
                       </div>
