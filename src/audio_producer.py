@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import edge_tts
 from google import genai
 from google.genai import types
@@ -21,8 +22,18 @@ def _slugify(text: str) -> str:
     return cleaned[:45] or "untitled"
 
 
+async def _synthesize_single_line(text: str, voice: str) -> bytes:
+    """Fetches audio bytes for one line with a strict timeout."""
+    communicator = edge_tts.Communicate(text=text, voice=voice)
+    chunks = []
+    async for chunk in communicator.stream():
+        if chunk["type"] == "audio":
+            chunks.append(chunk["data"])
+    return b"".join(chunks)
+
+
 async def _synthesize_lines_to_mp3(script: ChapterScript, output_path: str) -> None:
-    """Streams audio chunks sequentially with live terminal progress."""
+    """Streams audio chunks sequentially with live progress and per-line retries."""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     total = len(script.lines)
 
@@ -38,13 +49,48 @@ async def _synthesize_lines_to_mp3(script: ChapterScript, output_path: str) -> N
                 flush=True,
             )
             voice = VOICE_CAST.get(line.speaker_role, VOICE_CAST["narrator"])
-            communicator = edge_tts.Communicate(text=clean_text, voice=voice)
 
-            async for chunk in communicator.stream():
-                if chunk["type"] == "audio":
-                    mp3_file.write(chunk["data"])
-    print()  # Move to a clean new line after the progress bar finishes
+            for attempt in range(1, 4):
+                try:
+                    audio_bytes = await asyncio.wait_for(
+                        _synthesize_single_line(clean_text, voice),
+                        timeout=45.0,
+                    )
+                    mp3_file.write(audio_bytes)
+                    break
+                except Exception as e:
+                    if attempt == 3:
+                        raise RuntimeError(
+                            f"Failed on segment {index}/{total} ({type(e).__name__}: {e})"
+                        )
+                    await asyncio.sleep(2 * attempt)
+    print()
 
+def _generate_script_with_retry(
+    client: genai.Client, prompt: str, max_retries: int = 2
+) -> ChapterScript:
+    """Calls Gemini with minimal thinking overhead and fast retries on 503/429 spikes."""
+    for attempt in range(1, max_retries + 1):
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=ChapterScript,
+                    thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+                    http_options={"timeout": 60000},  # 60s max per API call
+                ),
+            )
+            return ChapterScript.model_validate_json(response.text)
+        except Exception as e:
+            err_str = str(e)
+            is_transient = any(code in err_str for code in ("503", "429", "UNAVAILABLE", "DEADLINE"))
+            if is_transient and attempt < max_retries:
+                print(f"    [Retry] Gemini busy (attempt {attempt}/{max_retries}). Waiting 4s...")
+                time.sleep(4)
+            else:
+                raise
 
 def create_audiobook_chapter(
     pdf_path: str, start_page: int, end_page: int, output_mp3: str
@@ -84,18 +130,10 @@ def create_audiobook_chapter(
     )
 
     try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=editor_prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=ChapterScript,
-            ),
-        )
-        script = ChapterScript.model_validate_json(response.text)
+        script = _generate_script_with_retry(client, editor_prompt)
     except Exception as e:
         return f"Error during AI script preparation: {e}"
-
+    
     print(
         f"  [Step 3/3] Rendering '{script.chapter_title}' "
         f"({len(script.lines)} voice segments) to '{output_mp3}'..."

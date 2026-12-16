@@ -1,17 +1,16 @@
-# Secrets & environment
+# Secrets & Python virtual environments
 .env
 .venv/
 venv/
-
-# Python cache
 __pycache__/
 *.py[cod]
 
-# Local media & generated audiobooks
+# Local PDFs, uploads & generated audiobooks
+uploads/
 output/
 *.mp3
 *.pdf
 
-uploads/
+# React / Vite dependencies & build output
 frontend/node_modules/
 frontend/dist/

@@ -81,8 +81,8 @@ def detect_chapters(pdf_path: str) -> BookStructure:
         "2. Ensure every chapter's end_page is immediately before the next chapter's start_page "
         "(or equal if a chapter is 1 page long), ending at or before page "
         f"{total_pages}.\n"
-        "3. If a single chapter spans more than 15 pages, split it into logical parts "
-        "(e.g., 'Chapter 3 (Part 1)', 'Chapter 3 (Part 2)') so each audio file stays under 15 pages.\n\n"
+        "3. If a single chapter spans more than 12 pages, split it into logical parts "
+        "(e.g., 'Chapter 3 (Part 1)', 'Chapter 3 (Part 2)') so each audio file stays under 12 pages.\n\n"
         f"PAGE OPENINGS:\n{headers_digest}"
     )
 
@@ -94,4 +94,34 @@ def detect_chapters(pdf_path: str) -> BookStructure:
             response_schema=BookStructure,
         ),
     )
-    return BookStructure.model_validate_json(response.text)
+
+    structure = BookStructure.model_validate_json(response.text)
+
+    # Hard 12-page cap: split any oversized chapter into manageable parts
+    MAX_PAGES_PER_PART = 12
+    split_chapters = []
+    for ch in structure.chapters:
+        span = ch.end_page - ch.start_page + 1
+        if span <= MAX_PAGES_PER_PART:
+            split_chapters.append(ch)
+        else:
+            part = 1
+            for p_start in range(ch.start_page, ch.end_page + 1, MAX_PAGES_PER_PART):
+                p_end = min(p_start + MAX_PAGES_PER_PART - 1, ch.end_page)
+                split_chapters.append(
+                    ch.model_copy(
+                        update={
+                            "title": f"{ch.title} (Part {part})",
+                            "start_page": p_start,
+                            "end_page": p_end,
+                        }
+                    )
+                )
+                part += 1
+
+    # Re-number sequentially (1, 2, 3...)
+    for idx, ch in enumerate(split_chapters, start=1):
+        ch.chapter_number = idx
+
+    structure.chapters = split_chapters
+    return structure
