@@ -1,0 +1,13 @@
+# Secrets & environment
+.env
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local media & generated audiobooks
+output/
+*.mp3
+*.pdf
